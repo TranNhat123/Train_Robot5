@@ -227,7 +227,7 @@ def train_sac(args):
             buffer.push(s, a, r_scaled, s2, float(done))
             s = s2
             ep_reward += r
-            ep_alpha_val += info['alpha']
+            ep_alpha_val += info.get('alpha', 0.0)
             if 'R1' in info: ep_R1_list.append(info['R1'])
             if 'R3' in info: ep_R3_list.append(info['R3'])
             if 'R4' in info: ep_R4_list.append(info['R4'])
@@ -273,13 +273,14 @@ def train_sac(args):
 
                 # --- 3. ALPHA UPDATE ---
                 # (Giữ nguyên vì Alpha ít khi bị bùng nổ, nhưng nếu muốn chắc chắn cũng có thể clip)
-                # Khởi tạo alpha_loss để tránh lỗi UnboundLocalError khi ep < 200
-                alpha_loss = torch.tensor(0.0, device=device) 
                 if ep >= 200: # Chỉ bắt đầu cập nhật (giảm) temperature sau 200 episodes
                     alpha_loss = -(log_alpha * (log_pi_new + target_entropy).detach()).mean()
                     alpha_opt.zero_grad()
                     alpha_loss.backward()
                     alpha_opt.step()
+                else:
+                    # Khởi tạo alpha_loss = 0 khi ep < 200 để tránh lỗi UnboundLocalError
+                    alpha_loss = torch.tensor(0.0, device=device)
 
                 # Soft update targets
                 for p, tp in zip(q1.parameters(), q1_target.parameters()): tp.data.mul_(1-tau).add_(tau*p.data)
@@ -292,9 +293,9 @@ def train_sac(args):
                 writer.add_scalar("Loss/Alpha", alpha_loss.item(), global_step)
                 
                 # --- Ghi log các thành phần reward đã nhân hệ số ---
-                r1_weighted = env.k1 * info['R1']
-                r3_weighted = env.k3 * info['R3']
-                r4_weighted = env.k_switch * info['R4']
+                r1_weighted = env.k1 * info.get('R1', 0.0)
+                r3_weighted = env.k3 * info.get('R3', 0.0)
+                r4_weighted = env.k_switch * info.get('R4', 0.0)
                 base_reward = r1_weighted + r3_weighted + r4_weighted
 
                 writer.add_scalar("Reward_Weighted/R1_weighted_step", r1_weighted, global_step)

@@ -88,7 +88,7 @@ class Robot5SacEnv(gym.Env):
         self.d_coll = 0.1
         self.goal_tolerance = 0.05
         # Ngưỡng cho tự va chạm (self-collision)
-        self.d_self_safe = 0.1
+        self.d_self_safe = 0.05
         self.d_self_coll = 0.01
 
         self.L_max = 0.7
@@ -103,8 +103,8 @@ class Robot5SacEnv(gym.Env):
         self.k4 = 0.0   # unused
         self.k_switch = 0.005 # weight for alpha penalty (R4)
         # Extra heavy penalty applied on collision event
-        self.external_collision_penalty = -5000 # Phạt cho va chạm với robot khác
-        self.self_collision_penalty = -5000     # Phạt cho tự va chạm
+        self.external_collision_penalty = -10000 # Phạt cho va chạm với robot khác
+        self.self_collision_penalty = -10000     # Phạt cho tự va chạm
 
         # ===== GYM SPACES =====
         # Action: 6 chiều (5 vận tốc RL + 1 alpha). Tất cả đều [-1, 1] do Tanh.
@@ -206,12 +206,12 @@ class Robot5SacEnv(gym.Env):
                             p.addUserDebugLine(start.tolist(), end.tolist(), lineColorRGB=c, lineWidth=3, lifeTime=0.02)
                             # small marker at the observed point
                             # p.addUserDebugText(f"{d_norm:.2f}", start.tolist(), textColorRGB=c, textSize=10.0, lifeTime=0.02)
-                # occasional console print to inspect full feature vector
-                if getattr(self, "debug_print_observer", False) and (hasattr(self, 'step_count') and self.step_count % 200 == 0):
-                    print("Observer features:", feat) # This might be an error, feat is not defined here.
+                    # occasional console print to inspect full feature vector
+                    if getattr(self, "debug_print_observer", False) and (hasattr(self, 'step_count') and self.step_count % 200 == 0):
+                        print("Observer features:", feat)
             except Exception as e:
                 # don't crash drawing on debug errors
-                print("Observer debug draw error:", e)
+                print(f"Observer debug draw error: {e}")
 
         # --- Draw capsule self-collision lines for debugging ---
         if getattr(self, "debug_capsule_lines", True):
@@ -222,11 +222,11 @@ class Robot5SacEnv(gym.Env):
                     d = dists[i]
                     p1 = c1_pts[i]
                     p2 = c2_pts[i]
-                    if d < 0.05:
+                    if d < self.d_self_coll: # va chạm
                         color = [1, 0, 0] # red
-                    elif d < 0.1:
+                    elif d < self.d_self_safe: # cảnh báo
                         color = [0, 0, 1] # blue
-                    else:
+                    else: # an toàn
                         color = [0, 1, 0]  # green
 
                     p.addUserDebugLine(p1.tolist(), p2.tolist(), lineColorRGB=color, lineWidth=10, lifeTime=0.02)
@@ -372,7 +372,7 @@ class Robot5SacEnv(gym.Env):
             # Check if initial configuration is collision-free
             _, d_min_ext, _, _, cap_dists = self._get_obs()
             d_min_self = np.min(cap_dists) if cap_dists.size > 0 else float('inf')
-            if d_min_ext >= self.d_safe and d_min_self >= self.d_self_coll:
+            if d_min_ext >= self.d_safe and d_min_self >= self.d_self_safe:
                 valid_reset = True
             # else: retry with different random pose
 
@@ -427,8 +427,8 @@ class Robot5SacEnv(gym.Env):
         ## Robot dung yen 
         # self.robot5.set_joint_velocity(np.zeros(5))
         
-        self.robot6.update_link_markers() # Bỏ comment nếu muốn hiện marker robot 6
-        self.robot5.update_link_markers() # Bỏ comment nếu muốn hiện marker robot 5
+        # self.robot6.update_link_markers() # Bỏ comment nếu muốn hiện marker robot 6
+        # self.robot5.update_link_markers() # Bỏ comment nếu muốn hiện marker robot 5
         # self.robot5.update_capsule_markers()
         self.draw_lines()
 
@@ -500,7 +500,7 @@ class Robot5SacEnv(gym.Env):
         # Heavy collision penalty (one-time strong negative) applied if collision
         is_external_collision = (d_min_external < self.d_coll)
         is_self_collision = (d_min_self < self.d_self_coll) # Coi vùng "đỏ" là va chạm
-        print("d_min_external:", d_min_external, "d_min_self:", d_min_self)
+        # print("d_min_external:", d_min_external, "d_min_self:", d_min_self)
         is_success = (d_goal < self.goal_tolerance)
         
         if is_external_collision:

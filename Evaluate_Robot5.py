@@ -3,8 +3,8 @@ import time
 import torch
 import glob
 import numpy as np
-from Train_Robot6 import GaussianPolicy
-from Robot6_SAC import Robot6SacEnv
+from Train_Robot5 import GaussianPolicy
+from Robot5_SAC import Robot5SacEnv
 
 # Cấu hình tần số
 CONTROL_FREQ = 100.0  # 100Hz
@@ -15,7 +15,14 @@ def get_default_device():
 
 def load_checkpoint(ckpt_path, obs_dim, act_dim, device):
     """Tự động tìm file .pth nếu không chỉ định đường dẫn"""
-    ckpt_path = '.\\latest.pth'
+    # Nếu không có đường dẫn, tự động tìm checkpoint mới nhất
+    if ckpt_path is None or not os.path.isfile(ckpt_path):
+        candidates = glob.glob("checkpoints/*/latest.pth")
+        if candidates:
+            ckpt_path = max(candidates, key=os.path.getmtime)
+            print(f"-> Không tìm thấy checkpoint chỉ định, sử dụng mới nhất: {ckpt_path}")
+        else:
+            raise FileNotFoundError("Không tìm thấy checkpoint nào trong thư mục checkpoints/")
     
     print(f"-> Đang tải model: {ckpt_path}")
     
@@ -36,8 +43,8 @@ def load_checkpoint(ckpt_path, obs_dim, act_dim, device):
     return policy
 
 def run_evaluation(num_episodes=10, ckpt_path=None):
-    # 1. Khởi tạo môi trường với GUI và Realtime
-    env = Robot6SacEnv(use_gui=True, use_real_time=True)
+    # 1. Khởi tạo môi trường với GUI
+    env = Robot5SacEnv(use_gui=True)
     
     obs_dim = env.observation_space.shape[0]
     act_dim = env.action_space.shape[0]
@@ -63,16 +70,10 @@ def run_evaluation(num_episodes=10, ckpt_path=None):
             # Lấy hành động từ mạng (dùng mean để hành động mượt mà nhất khi test)
             with torch.no_grad():
                 mu, _ = policy.forward(obs_tensor)
-                action = torch.tanh(mu).cpu().numpy()[0]
+                action = torch.tanh(mu).cpu().numpy()[0]  # action: [v1, v2, v3, v4, v5, alpha_raw]
 
-            print(action)
-            theta_dot_1, theta_dot_2, theta_dot_3, theta_dot_4, theta_dot_5, theta_dot_6, alpha = action
-            if alpha < 0.2:
-                alpha = 0.0
-
-            action = np.array([1.2*theta_dot_1, 1/2*theta_dot_2, 1/2*theta_dot_3, theta_dot_4, 0, 0, alpha])
-            # Thực thi hành động
-            obs, reward, done, truncated, _ = env.step(action)
+            # Thực thi hành động (không cần transform, policy đã output [-1, 1])
+            obs, reward, done, truncated, info = env.step(action)
             
             # Nếu môi trường trả về truncated (hết thời gian), coi như xong
             if truncated:

@@ -1,0 +1,1 @@
+episode,global_step,episode_reward,episode_length,R1_avg,R3_avg,R4_avg,collisions,Q1_loss_avg,Q2_loss_avg,Policy_loss_avg,Alpha_loss_avg,Q_new_mean_avg,Q_target_mean_avg,GradNorm_Critic_avg,GradNorm_Policy_avg,ReplaySize_avg,updates_count
