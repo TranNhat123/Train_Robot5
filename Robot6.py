@@ -19,6 +19,7 @@ class Robot_6_Dof:
         self.base_position = base_position
         self.link_markers = [] # Lưu ID của các marker
         self.marker_radii = [] # Lưu bán kính của từng marker
+        self.robot_capsuls = []
         # Tự động xác định số điểm observer bằng cách gọi hàm với giá trị giả
         # Điều này giúp code đồng bộ khi file Robot6_observer.py thay đổi
         dummy_observer_points = Robot6_observer(0, 0, 0, 0, 0)

@@ -7,6 +7,7 @@ import gym
 from gym import spaces
 from function_robot.Robot6_observer import Robot6_observer
 from function_robot.Robot5_observer import Robot5_observer
+from function_robot.Robot5_capsuls import Robot5_capsuls
 from Robot5 import Robot_5_Dof
 from Robot6 import Robot_6_Dof
 
@@ -86,18 +87,24 @@ class Robot5SacEnv(gym.Env):
         self.d_safe = 0.4
         self.d_coll = 0.1
         self.goal_tolerance = 0.05
+        # Ngưỡng cho tự va chạm (self-collision)
+        self.d_self_safe = 0.1
+        self.d_self_coll = 0.01
+
         self.L_max = 0.7
 
         # Reward weights
         # Reward weights (positive multipliers; component values may be <= 0)
         # Tune these to balance penalties: R1 (safety), R3 (distance), R4 (alpha penalty)
         self.k1 = 20.0   # weight for safety penalty (R1) - TĂNG LÊN ĐỂ ƯU TIÊN AN TOÀN
+        self.k_self = 10.0 # weight for self-collision penalty (R_self)
         self.k2 = 0.0   # unused (joint limit)
         self.k3 = 0.1   # weight for distance penalty (R3 = -d_goal) - GIẢM NHẸ ĐỂ BỚT "THAM LAM"
         self.k4 = 0.0   # unused
         self.k_switch = 0.005 # weight for alpha penalty (R4)
         # Extra heavy penalty applied on collision event
-        self.collision_penalty = -5000
+        self.external_collision_penalty = -5000 # Phạt cho va chạm với robot khác
+        self.self_collision_penalty = -5000     # Phạt cho tự va chạm
 
         # ===== GYM SPACES =====
         # Action: 6 chiều (5 vận tốc RL + 1 alpha). Tất cả đều [-1, 1] do Tanh.
@@ -107,8 +114,27 @@ class Robot5SacEnv(gym.Env):
         # (dq5 removed to avoid sim-to-real gap)
         self.observer_points = 11
         self.observer_k = 1  # CHỈ LẤY 1 ĐIỂM GẦN NHẤT
-        obs_dim = 5 + 3 + (self.observer_points * self.observer_k * 4) + 5
+        # Capsule pair features: choose fixed pair ordering for 5 segments, otherwise all non-adjacent pairs
+        # number of capsule segments = num_capsule - 1
+        num_segments = max(0, self.robot5.num_capsule - 1)
+        if num_segments == 5:
+            # user-specified ordering (1-based): (1-3),(1-4),(1-5),(2-4),(2-5),(3-5)
+            # convert to 0-based indices
+            self.capsule_pair_indices = [(0, 2), (0, 3), (0, 4), (1, 3), (1, 4), (2, 4)]
+        else:
+            pairs = []
+            for i in range(num_segments):
+                for j in range(i + 2, num_segments):
+                    pairs.append((i, j))
+            self.capsule_pair_indices = pairs
+        self.capsule_pair_feature_dim = len(self.capsule_pair_indices)
+
+        obs_dim = 5 + 3 + (self.observer_points * self.observer_k * 4) + 5 + self.capsule_pair_feature_dim
         self.observation_space = spaces.Box(low=-1.0, high=1.0, shape=(obs_dim,), dtype=np.float32)
+        # Debug flags for observer visualization
+        self.debug_observer = True  # enable drawing of observer feature vectors in draw_lines
+        self.debug_print_observer = False  # enable occasional console prints of observer features
+        self.debug_capsule_lines = True  # draw line segments connecting Robot5 capsule joint points
  
     def set_target_robot6(self, Px, Py, Pz):
         self.Px_robot6 = float(Px) # Bỏ chia 1000, giả định đầu vào là mét
@@ -145,6 +171,67 @@ class Robot5SacEnv(gym.Env):
             # width = 2.0 if d_min < self.observe_range else 1.0
             width = 5
             p.addUserDebugLine(p5.tolist(), closest_pt6.tolist(), lineColorRGB=color, lineWidth=width, lifeTime=0.02)
+
+        # --- Draw observer feature vectors (normal + normalized distance) for debugging ---
+        if getattr(self, "debug_observer", False):
+            try:
+                feat, d_min_obs, d_list = self._get_observer_features()
+                if feat.size > 0:
+                    # features are appended as [nx, ny, nz, d_norm] per observed neighbor
+                    k = getattr(self, "observer_k", 1)
+                    # reshape safely
+                    n_items = int(feat.size // 4)
+                    feat_reshaped = feat.reshape((n_items, 4))
+                    idx = 0
+                    # For visual clarity, scale vector length by this factor (closer -> longer)
+                    scale_base = 0.12
+                    for idx_p5, p5 in enumerate(pts5_all):
+                        for j in range(k):
+                            if idx >= n_items:
+                                break
+                            nx, ny, nz, d_norm = feat_reshaped[idx]
+                            idx += 1
+                            # draw from surface point slightly offset to avoid z-fighting
+                            start = np.array(p5) + 0.002 * np.array([0.0, 0.0, 1.0])
+                            # length: closer objects get a longer vector for visibility
+                            length = scale_base * (1.0 - d_norm + 0.05)
+                            end = start + np.array([nx, ny, nz]) * length
+                            # color mapping: green (safe) -> yellow -> red (danger)
+                            if d_norm >= 0.99:
+                                c = [0.0, 1.0, 0.0]
+                            elif d_norm >= 0.6:
+                                c = [1.0, 1.0, 0.0]
+                            else:
+                                c = [1.0, 0.0, 0.0]
+                            p.addUserDebugLine(start.tolist(), end.tolist(), lineColorRGB=c, lineWidth=3, lifeTime=0.02)
+                            # small marker at the observed point
+                            # p.addUserDebugText(f"{d_norm:.2f}", start.tolist(), textColorRGB=c, textSize=10.0, lifeTime=0.02)
+                # occasional console print to inspect full feature vector
+                if getattr(self, "debug_print_observer", False) and (hasattr(self, 'step_count') and self.step_count % 200 == 0):
+                    print("Observer features:", feat) # This might be an error, feat is not defined here.
+            except Exception as e:
+                # don't crash drawing on debug errors
+                print("Observer debug draw error:", e)
+
+        # --- Draw capsule self-collision lines for debugging ---
+        if getattr(self, "debug_capsule_lines", True):
+            try:
+                # Get distances and the closest points on each segment
+                dists, c1_pts, c2_pts = self.robot5.calculate_capsule_pair_distances_with_points(self.capsule_pair_indices)
+                for i in range(len(dists)):
+                    d = dists[i]
+                    p1 = c1_pts[i]
+                    p2 = c2_pts[i]
+                    if d < 0.05:
+                        color = [1, 0, 0] # red
+                    elif d < 0.1:
+                        color = [0, 0, 1] # blue
+                    else:
+                        color = [0, 1, 0]  # green
+
+                    p.addUserDebugLine(p1.tolist(), p2.tolist(), lineColorRGB=color, lineWidth=10, lifeTime=0.02)
+            except Exception as e:
+                print("Capsule debug draw error:", e)
 
     def _get_joint_state_robot5(self): # Agent robot
         q = self.robot5.take_joint_position()
@@ -225,8 +312,14 @@ class Robot5SacEnv(gym.Env):
         u_base_norm = np.clip(np.array(u_base_vel) / self.robot5.joint_vel_limit, -1.0, 1.0)
 
         # 5. Ghép lại
-        obs = np.concatenate([q5_norm, e_pos_norm, obs_observer, u_base_norm], axis=0).astype(np.float32)
-        return obs.astype(np.float32), float(d_min), d_list, q5
+        # 5a. Capsule pair distances (surface distances) as features
+ 
+        cap_dists = self.robot5.calculate_capsule_pair_distances(self.capsule_pair_indices)
+        # normalize by L_max to keep in similar scale
+        cap_dists_norm = np.clip(cap_dists / self.L_max, -1.0, 1.0)
+
+        obs = np.concatenate([q5_norm, e_pos_norm, obs_observer, u_base_norm, cap_dists_norm], axis=0)
+        return obs.astype(np.float32), float(d_min), d_list, q5, cap_dists
 
     def reset(self, *, seed=None, options=None):
         if seed is not None: np.random.seed(seed)
@@ -277,12 +370,13 @@ class Robot5SacEnv(gym.Env):
             self.set_target_robot5(*self.goal_robot5)
 
             # Check if initial configuration is collision-free
-            _, d_min, _, _ = self._get_obs()
-            if d_min >= self.d_safe:
+            _, d_min_ext, _, _, cap_dists = self._get_obs()
+            d_min_self = np.min(cap_dists) if cap_dists.size > 0 else float('inf')
+            if d_min_ext >= self.d_safe and d_min_self >= self.d_self_coll:
                 valid_reset = True
             # else: retry with different random pose
 
-        obs, _, _, _ = self._get_obs()
+        obs, _, _, _, _ = self._get_obs()
         return obs, {}
 
     def step(self, action):
@@ -332,10 +426,10 @@ class Robot5SacEnv(gym.Env):
 
         ## Robot dung yen 
         # self.robot5.set_joint_velocity(np.zeros(5))
-
-
+        
         self.robot6.update_link_markers() # Bỏ comment nếu muốn hiện marker robot 6
         self.robot5.update_link_markers() # Bỏ comment nếu muốn hiện marker robot 5
+        # self.robot5.update_capsule_markers()
         self.draw_lines()
 
         for _ in range(self.n_substeps):
@@ -347,16 +441,17 @@ class Robot5SacEnv(gym.Env):
         p.resetBasePositionAndOrientation(self.sphere_robot6, [self.Px_robot6, self.Py_robot6, self.Pz_robot6], [0,0,0,1])
 
         # 5. Reward
-        obs, d_min, d_list, q5 = self._get_obs()
+        obs, d_min_external, d_list_external, q5, cap_dists = self._get_obs()
         tool_pos = np.array(p.getLinkState(self.robot5.robot_id, self.robot5_tool_link)[0])
         goal = np.array(self.goal_robot5)
         d_goal = float(np.linalg.norm(tool_pos - goal))
 
-        # --- R1: Safety penalty (0 when safe, negative when close or collision) ---
+        # --- R1: External Safety penalty (robot vs robot) ---
+        # d_list_external chứa khoảng cách bề mặt giữa các điểm observer của 2 robot
         r1_list = []
         exp_alpha = 5.0  # controls exponential growth rate
         max_val = np.exp(exp_alpha) - 1.0
-        for d in d_list:
+        for d in d_list_external:
             if d >= self.d_safe:
                 r = 0.0  # safe, no penalty
             elif d >= self.d_coll:
@@ -371,34 +466,62 @@ class Robot5SacEnv(gym.Env):
 
         R1 = float(np.min(r1_list))  # take worst point
 
+        # --- R_self: Self-Collision Penalty (dựa trên logic màu sắc của bạn) ---
+        # Cấu trúc này giờ đây giống hệt với R1 để dễ dàng điều chỉnh hệ số
+        r_self_list = []
+        # cap_dists chứa khoảng cách bề mặt giữa các capsule của chính robot5
+        if cap_dists.size > 0:
+            for d in cap_dists:
+                if d >= self.d_self_safe:
+                    r = 0.0 # An toàn, không phạt
+                elif d >= self.d_self_coll:
+                    # Phạt theo hàm mũ, tương tự R1
+                    normalized_dist = (self.d_self_safe - d) / (self.d_self_safe - self.d_self_coll + 1e-6)
+                    r = -1.0 * (np.exp(exp_alpha * normalized_dist) - 1.0) / max_val
+                else:
+                    # Phạt nặng khi ở vùng nguy hiểm (d < d_self_coll)
+                    r = -2.0 # Giống hệt R1
+                r_self_list.append(r)
+            R_self = float(np.min(r_self_list)) # Lấy giá trị phạt tệ nhất
+            d_min_self = float(np.min(cap_dists))
+        else:
+            R_self = 0.0
+            d_min_self = float('inf')
+
         # --- R3: negative distance penalty (closer to goal => closer to 0; farther => more negative)
         R3 = -d_goal
 
         # --- R4: alpha penalty (keep small)
         R4 = - (alpha ** 2)
 
-        # Base reward (mostly <= 0)
-        reward = self.k1 * R1 + self.k3 * R3 + self.k_switch * R4
+        # --- Tổng hợp Reward ---
+        reward = self.k1 * R1 + self.k_self * R_self + self.k3 * R3 + self.k_switch * R4
 
         # Heavy collision penalty (one-time strong negative) applied if collision
-        is_collision = (d_min < self.d_coll)
+        is_external_collision = (d_min_external < self.d_coll)
+        is_self_collision = (d_min_self < self.d_self_coll) # Coi vùng "đỏ" là va chạm
+        print("d_min_external:", d_min_external, "d_min_self:", d_min_self)
         is_success = (d_goal < self.goal_tolerance)
-        if is_collision:
-            reward += self.collision_penalty
+        
+        if is_external_collision:
+            reward += self.external_collision_penalty
+        if is_self_collision:
+            reward += self.self_collision_penalty
 
         # Termination: terminate on collision, do NOT terminate on success (user choice)
-        terminated = True if is_collision else False
+        terminated = True if (is_external_collision or is_self_collision) else False
         truncated = True if self.step_count >= self.max_steps else False
 
         info = {
             "d_goal": d_goal,
-            "d_min": d_min,
+            "d_min_external": d_min_external,
+            "d_min_self": d_min_self,
             "alpha": alpha,
             "R1": R1,
             "R3": R3,
             "R4": R4,
             "reached_goal": bool(is_success),
-            "is_collision": bool(is_collision),
+            "is_collision": bool(is_external_collision or is_self_collision),
         }
         return obs, reward, terminated, truncated, info
 
@@ -415,11 +538,11 @@ if __name__ == "__main__":
     i = 0 
     for epoch in range(300):
         while True: 
+            i = i+1
             a = env.action_space.sample()
             obs, r, done, trunc, info = env.step(a)
             if done or trunc:
-                print("Episode ended:", info)
+                print(done, trunc, r)
                 obs, _ = env.reset()
                 break
-
     env.close()
