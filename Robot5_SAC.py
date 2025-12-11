@@ -13,10 +13,51 @@ from Robot6 import Robot_6_Dof
 
 class Robot5SacEnv(gym.Env):
     """
-    Môi trường RL Hybrid cho Robot 5 bậc tự do:
-    - Input: q(5) + e_pos(3) + observer(20) + u_base(5). dq removed to avoid sim-to-real gap.
-    - Output (6 chiều): 5 vận tốc RL + 1 hệ số Alpha.
-    - Cơ chế: Pha trộn tín hiệu giữa bộ điều khiển nền (Base) và RL.
+    Môi trường huấn luyện RL Hybrid cho Robot 5 bậc tự do (5-DOF).
+    Tác vụ: Robot5 di chuyển tới mục tiêu, tránh va chạm với Robot6 (chướng ngại vật).
+    
+    ═══════════════════════════════════════════════════════════════════════════
+    DỮ LIỆU VÀO - OBSERVATION (Trạng thái, 39 chiều, chuẩn hóa [-1, 1]):
+    ═══════════════════════════════════════════════════════════════════════════
+      1. Góc khớp Robot5: [q₁, q₂, q₃, q₄, q₅] → 5 chiều
+      2. Sai số vị trí end-effector: [eₓ, eᵧ, e_z] = pos_tool - pos_goal → 3 chiều
+      3. Đặc trưng Quan sát (Observer): Điểm gần nhất trên Robot6 
+         • 5 điểm quan sát trên Robot5 × k=1 điểm gần nhất × 4 đặc trưng [nx, ny, nz, d_norm] → 20 chiều
+      4. Tín hiệu điều khiển nền (Base): [θ̇₁_base, θ̇₂_base, θ̇₃_base, θ̇₄_base, θ̇₅_base] → 5 chiều
+      5. Khoảng cách tự va chạm: 6 cặp capsule của Robot5 → 6 chiều
+      
+      TỔNG CỘNG: 5 + 3 + 20 + 5 + 6 = 39 chiều
+    
+    ═══════════════════════════════════════════════════════════════════════════
+    DỮ LIỆU RA - ACTION (Hành động từ Policy, 6 chiều, [-1, 1] từ Tanh):
+    ═══════════════════════════════════════════════════════════════════════════
+      1. Vận tốc khớp RL: [ν₁_RL, ν₂_RL, ν₃_RL, ν₄_RL, ν₅_RL] → 5 chiều
+      2. Hệ số pha trộn (Alpha): α ∈ [-1, 1] → 1 chiều (ánh xạ tới [0, 1] để pha trộn)
+      
+      CÔNG THỨC pha trộn:
+        α_thực = (α_raw + 1) / 2  ∈ [0, 1]
+        θ̇_cuối = (1 - α) × θ̇_base + α × ν_RL
+        • Khi α = 0: dùng 100% bộ điều khiển nền (Base)
+        • Khi α = 1: dùng 100% tín hiệu RL
+    
+    ═══════════════════════════════════════════════════════════════════════════
+    PHẦN THƯỞNG - REWARD (Hàm phần thưởng bao gồm 4 thành phần):
+    ═══════════════════════════════════════════════════════════════════════════
+      • R1 (Phạt an toàn ngoài): Phạt khi Robot5 gần Robot6 (chướng ngại vật)
+      • R_self (Phạt tự va chạm): Phạt khi các khớp Robot5 gần nhau quá mức
+      • R3 (Phạt khoảng cách mục tiêu): -d_goal (khuyến khích tiến tới mục tiêu)
+      • R4 (Phạt Alpha): -α² (tránh lạm dụng RL quá mức)
+      
+      CÔNG THỨC TỔNG HỢP:
+        reward = k1×R1 + k_self×R_self + k3×R3 + k_switch×R4
+        + external_collision_penalty (nếu va chạm Robot5-Robot6)
+        + self_collision_penalty (nếu tự va chạm)
+      
+      Các hệ số trọng lượng (trong __init__):
+        - k1 = 20.0: ưu tiên an toàn ngoài
+        - k_self = 10.0: ưu tiên tự va chạm
+        - k3 = 0.1: mục tiêu mất mát (giảm nhẹ để tránh quá "tham lam")
+        - k_switch = 0.005: phạt sử dụng quá nhiều RL
     """
     def __init__(self, use_gui: bool = False, use_real_time: bool = False):
         super().__init__()
@@ -83,9 +124,9 @@ class Robot5SacEnv(gym.Env):
         self.joint_vel_max = self.robot5.joint_vel_limit  # Lấy từ Robot5 class
         self.q_norm = np.pi
         self.pos_norm = 1.0
-        self.observe_range = 0.4 # Phạm vi quan sát của observer, nên bằng với d_safe 
-        self.d_safe = 0.4
-        self.d_coll = 0.1
+        self.observe_range = 0.18 # Phạm vi quan sát của observer, nên bằng với d_safe 
+        self.d_safe = self.observe_range
+        self.d_coll = 0.02
         self.goal_tolerance = 0.05
         # Ngưỡng cho tự va chạm (self-collision)
         self.d_self_safe = 0.05
@@ -112,7 +153,7 @@ class Robot5SacEnv(gym.Env):
  
         # Observation: q5(5) + e_pos(3) + observer(11*1*4=44) + u_base(5) = 57 chiều
         # (dq5 removed to avoid sim-to-real gap)
-        self.observer_points = 11
+        self.observer_points = self.robot5.num_observer  # Số điểm observer trên Robot5
         self.observer_k = 1  # CHỈ LẤY 1 ĐIỂM GẦN NHẤT
         # Capsule pair features: choose fixed pair ordering for 5 segments, otherwise all non-adjacent pairs
         # number of capsule segments = num_capsule - 1
@@ -298,7 +339,6 @@ class Robot5SacEnv(gym.Env):
 
         # 3. Observer
         obs_observer, d_min, d_list = self._get_observer_features()
-
         # 4. U_Base (Tín hiệu điều khiển phi tuyến dự báo cho robot 5)
         joint_position_robot5 = self.robot5.take_joint_position()
         joint_position_robot5 = (joint_position_robot5 + np.pi) % (2 * np.pi) - np.pi
@@ -364,7 +404,7 @@ class Robot5SacEnv(gym.Env):
 
             # Random Goals
             self.goal_robot6 = np.array([np.random.uniform(-0.3, 0.3), np.random.uniform(-0.2, -0.4), np.random.uniform(0.25, 0.45)])
-            self.goal_robot5 = np.array([np.random.uniform(-0.3, 0.3), np.random.uniform(-0.6, -0.8), np.random.uniform(0.25, 0.45)])
+            self.goal_robot5 = np.array([np.random.uniform(-0.3, 0.3), np.random.uniform(-0.2, -0.4), np.random.uniform(0.25, 0.45)])
             
             self.set_target_robot6(*self.goal_robot6)
             self.set_target_robot5(*self.goal_robot5)
@@ -427,8 +467,8 @@ class Robot5SacEnv(gym.Env):
         ## Robot dung yen 
         # self.robot5.set_joint_velocity(np.zeros(5))
         
-        # self.robot6.update_link_markers() # Bỏ comment nếu muốn hiện marker robot 6
-        # self.robot5.update_link_markers() # Bỏ comment nếu muốn hiện marker robot 5
+        self.robot6.update_link_markers() # Bỏ comment nếu muốn hiện marker robot 6
+        self.robot5.update_link_markers() # Bỏ comment nếu muốn hiện marker robot 5
         # self.robot5.update_capsule_markers()
         self.draw_lines()
 
@@ -518,6 +558,7 @@ class Robot5SacEnv(gym.Env):
             "d_min_self": d_min_self,
             "alpha": alpha,
             "R1": R1,
+            "R_self": R_self,
             "R3": R3,
             "R4": R4,
             "reached_goal": bool(is_success),

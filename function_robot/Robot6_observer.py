@@ -66,17 +66,17 @@ def Robot6_observer(t1, t2, t3, t4, t5):
     point_10= joint_4
     point_tool = joint_tool
 
-    R_point_1 = 0.08
-    R_point_2 = 0.08 
-    R_point_3 = 0.08
-    R_point_4 = 0.08
-    R_point_5 = 0.08
-    R_point_6 = 0.08
-    R_point_7 = 0.08
-    R_point_8 = 0.08
-    R_point_9 = 0.08
-    R_point_10= 0.08
-    R_point_tool = 0.08  
+    R_point_1 = 0.1
+    R_point_2 = 0.1 
+    R_point_3 = 0.1
+    R_point_4 = 0.1
+    R_point_5 = 0.1
+    R_point_6 = 0.1
+    R_point_7 = 0.1
+    R_point_8 = 0.1
+    R_point_9 = 0.1
+    R_point_10= 0.1
+    R_point_tool = 0.1  
 
     Arm_1 = [
         (point_1, R_point_1),

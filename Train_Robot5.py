@@ -79,7 +79,7 @@ class ReplayBuffer:
     def __len__(self): return len(self.buffer)
 
 def train_sac(args):
-    env = Robot5SacEnv(use_gui=True)
+    env = Robot5SacEnv(use_gui=False)
     obs_dim = env.observation_space.shape[0] # 69
     act_dim = env.action_space.shape[0]      # 6
     print(f"Obs Dim: {obs_dim}, Act Dim: {act_dim}")
@@ -99,8 +99,8 @@ def train_sac(args):
     # 1. Giảm learning rate của alpha để nó hội tụ chậm hơn.
     # 2. Đặt target_entropy âm hơn để khuyến khích entropy (khám phá) cao hơn.
     # Khởi tạo log_alpha với giá trị lớn hơn để tăng nhiệt độ ban đầu, thúc đẩy khám phá mạnh mẽ.
-    # alpha ban đầu sẽ là exp(5.0) ~= 148, khiến policy ban đầu gần như ngẫu nhiên hoàn toàn.
-    log_alpha = torch.tensor([5.0], requires_grad=True, device=device)
+    # alpha ban đầu sẽ là exp(2.0) ~= e^2, khiến policy ban đầu gần như ngẫu nhiên hoàn toàn.
+    log_alpha = torch.tensor([2.0], requires_grad=True, device=device)
     # Increase alpha LR so temperature adapts faster to reach the (more negative) target entropy
     alpha_opt = optim.Adam([log_alpha], lr=1e-5) # TĂNG LR LÊN 1e-5 
     # Make target_entropy more negative to encourage higher policy entropy (more exploration)
@@ -170,8 +170,11 @@ def train_sac(args):
                 "episode_reward",
                 "episode_length",
                 "R1_avg",
+                "R_self_avg",
                 "R3_avg",
                 "R4_avg",
+                "external_collisions",
+                "self_collisions",
                 "collisions",
                 # Per-episode averaged training metrics
                 "Q1_loss_avg",
@@ -193,8 +196,11 @@ def train_sac(args):
         steps_in_ep = 0
         done, truncated = False, False
         ep_R1_list = []
+        ep_R_self_list = []
         ep_R3_list = []
         ep_R4_list = []
+        ep_ext_collisions = 0
+        ep_self_collisions = 0
         ep_collisions = 0
         # Per-episode accumulators for training metrics (averaged later)
         updates_count = 0
@@ -229,10 +235,21 @@ def train_sac(args):
             ep_reward += r
             ep_alpha_val += info.get('alpha', 0.0)
             if 'R1' in info: ep_R1_list.append(info['R1'])
+            if 'R_self' in info: ep_R_self_list.append(info['R_self'])
             if 'R3' in info: ep_R3_list.append(info['R3'])
             if 'R4' in info: ep_R4_list.append(info['R4'])
-            if 'd_min' in info and info['d_min'] < env.d_coll:
-                ep_collisions += 1
+            # Count external and self collisions separately when info provides them
+            try:
+                if info.get('d_min_external', float('inf')) < getattr(env, 'd_coll', float('inf')):
+                    ep_ext_collisions += 1
+            except Exception:
+                pass
+            try:
+                if info.get('d_min_self', float('inf')) < getattr(env, 'd_self_coll', float('inf')):
+                    ep_self_collisions += 1
+            except Exception:
+                pass
+            ep_collisions = ep_ext_collisions + ep_self_collisions
 
             if len(buffer) > batch_size and global_step >= start_steps:
                 sb, ab, rb, s2b, db = buffer.sample(batch_size)
@@ -294,11 +311,13 @@ def train_sac(args):
                 
                 # --- Ghi log các thành phần reward đã nhân hệ số ---
                 r1_weighted = env.k1 * info.get('R1', 0.0)
+                r_self_weighted = env.k_self * info.get('R_self', 0.0)
                 r3_weighted = env.k3 * info.get('R3', 0.0)
                 r4_weighted = env.k_switch * info.get('R4', 0.0)
-                base_reward = r1_weighted + r3_weighted + r4_weighted
+                base_reward = r1_weighted + r_self_weighted + r3_weighted + r4_weighted
 
                 writer.add_scalar("Reward_Weighted/R1_weighted_step", r1_weighted, global_step)
+                writer.add_scalar("Reward_Weighted/R_self_weighted_step", r_self_weighted, global_step)
                 writer.add_scalar("Reward_Weighted/R3_weighted_step", r3_weighted, global_step)
                 writer.add_scalar("Reward_Weighted/R4_weighted_step", r4_weighted, global_step)
                 writer.add_scalar("Reward_Weighted/Base_Reward_step", base_reward, global_step)
@@ -309,6 +328,7 @@ def train_sac(args):
                 if abs(base_reward) > 1e-6:
                     reward_percentages = {
                         'R1_percent': (r1_weighted / base_reward) * 100,
+                        'R_self_percent': (r_self_weighted / base_reward) * 100,
                         'R3_percent': (r3_weighted / base_reward) * 100,
                         'R4_percent': (r4_weighted / base_reward) * 100,
                     }
@@ -383,6 +403,7 @@ def train_sac(args):
 
         avg_alpha = ep_alpha_val / steps_in_ep
         avg_R1 = float(np.mean(ep_R1_list)) if ep_R1_list else 0.0
+        avg_R_self = float(np.mean(ep_R_self_list)) if ep_R_self_list else 0.0
         avg_R3 = float(np.mean(ep_R3_list)) if ep_R3_list else 0.0
         avg_R4 = float(np.mean(ep_R4_list)) if ep_R4_list else 0.0
 
@@ -402,13 +423,17 @@ def train_sac(args):
             q_new_mean_avg = q_target_mean_avg = 0.0
             gradnorm_critic_avg = gradnorm_policy_avg = replay_size_avg = 0.0
         
-        print(f"Ep {ep}: Reward={ep_reward :.2f}, R1={avg_R1:.2f}, R3={avg_R3:.2f}, R4={avg_R4:.2f}, Collisions={ep_collisions}")
+        print(f"Ep {ep}: Reward={ep_reward :.2f}, R1={avg_R1:.2f}, R_self={avg_R_self:.2f}, R3={avg_R3:.2f}, R4={avg_R4:.2f}, Length={steps_in_ep}, External={ep_ext_collisions}, Self={ep_self_collisions}, Collisions={ep_collisions}")
         writer.add_scalar("Episode/Reward", ep_reward, ep)
         writer.add_scalar("Episode/AvgAlpha", avg_alpha, ep)
         writer.add_scalar("Episode/Length", steps_in_ep, ep)
         writer.add_scalar("Episode/R1_Avg", avg_R1, ep)
+        writer.add_scalar("Episode/R_self_Avg", avg_R_self, ep)
         writer.add_scalar("Episode/R3_Avg", avg_R3, ep)
         writer.add_scalar("Episode/R4_Avg", avg_R4, ep)
+        # Episode collision counters
+        writer.add_scalar("Episode/ExternalCollisions", ep_ext_collisions, ep)
+        writer.add_scalar("Episode/SelfCollisions", ep_self_collisions, ep)
         # Episode-level training metrics
         writer.add_scalar("Episode/Q1_loss_Avg", q1_loss_avg, ep)
         writer.add_scalar("Episode/Q2_loss_Avg", q2_loss_avg, ep)
@@ -429,8 +454,11 @@ def train_sac(args):
                 ep_reward,
                 steps_in_ep,
                 avg_R1,
+                avg_R_self,
                 avg_R3,
                 avg_R4,
+                ep_ext_collisions,
+                ep_self_collisions,
                 ep_collisions,
                 q1_loss_avg,
                 q2_loss_avg,
