@@ -104,8 +104,8 @@ class Robot5SacEnv(gym.Env):
         self.sphere_robot6 = p.createMultiBody(baseMass=0, baseVisualShapeIndex=p.createVisualShape(p.GEOM_SPHERE, radius=0.03, rgbaColor=[1, 0, 0, 0.6]), basePosition=[0,0,0])
         self.sphere_robot5 = p.createMultiBody(baseMass=0, baseVisualShapeIndex=p.createVisualShape(p.GEOM_SPHERE, radius=0.03, rgbaColor=[0, 0, 1, 0.6]), basePosition=[0,0,0])
         
-        self.workspace_data = np.array([0, 0, 0.2, 0.7])
-        self.workspace = p.createMultiBody(baseMass=0, baseVisualShapeIndex=p.createVisualShape(p.GEOM_SPHERE, radius=self.workspace_data[3], rgbaColor=[0, 1, 0, 0.1]), basePosition=self.workspace_data[:3])
+        self.workspace_data = np.array([0, 0, 0.2, 0.7]) # x, y, z, radius
+        # self.workspace = p.createMultiBody(baseMass=0, baseVisualShapeIndex=p.createVisualShape(p.GEOM_SPHERE, radius=self.workspace_data[3], rgbaColor=[0, 1, 0, 0.1]), basePosition=self.workspace_data[:3])
 
         # Tham số vận tốc & Mục tiêu
         self.vmax_robot6 = 0.05
@@ -123,17 +123,15 @@ class Robot5SacEnv(gym.Env):
         # Tham số chuẩn hóa
         self.joint_vel_max = self.robot5.joint_vel_limit  # Lấy từ Robot5 class
         self.q_norm = np.pi
-        self.pos_norm = 1.0
+        self.pos_norm = self.workspace_data[3] * 2.0 # Chuẩn hóa bằng đường kính không gian làm việc
         self.observe_range = 0.18 # Phạm vi quan sát của observer, nên bằng với d_safe 
         self.d_safe = self.observe_range
         self.d_coll = 0.02
         self.goal_tolerance = 0.05
         # Ngưỡng cho tự va chạm (self-collision)
         self.d_self_safe = 0.05
-        self.d_self_coll = 0.01
-
-        self.L_max = 0.7
-
+        self.d_self_coll = 0.01 # Ngưỡng va chạm
+        self.d_self_max = 2 * self.d_self_safe # Giá trị để chuẩn hóa khoảng cách tự va chạm
         # Reward weights
         # Reward weights (positive multipliers; component values may be <= 0)
         # Tune these to balance penalties: R1 (safety), R3 (distance), R4 (alpha penalty)
@@ -209,7 +207,6 @@ class Robot5SacEnv(gym.Env):
             d_min = dists[min_idx]
             # Màu xanh lá: an toàn, Vàng: cảnh báo, Đỏ: nguy hiểm
             color = [1, 0, 0] if d_min < self.d_coll else ([1, 1, 0] if d_min < self.d_safe else [0, 1, 0])
-            # width = 2.0 if d_min < self.observe_range else 1.0
             width = 5
             p.addUserDebugLine(p5.tolist(), closest_pt6.tolist(), lineColorRGB=color, lineWidth=width, lifeTime=0.02)
 
@@ -266,7 +263,7 @@ class Robot5SacEnv(gym.Env):
                     if d < self.d_self_coll: # va chạm
                         color = [1, 0, 0] # red
                     elif d < self.d_self_safe: # cảnh báo
-                        color = [0, 0, 1] # blue
+                        color = [1, 1, 0] # yellow
                     else: # an toàn
                         color = [0, 1, 0]  # green
 
@@ -317,9 +314,10 @@ class Robot5SacEnv(gym.Env):
                         # Chuẩn hóa vector hướng bằng khoảng cách tâm
                         nx, ny, nz = (vec / dist_center).tolist()
                     else:
-                        nx, ny, nz = 0.0, 0.0, 0.0
-                    # Chuẩn hóa khoảng cách bằng khoảng cách bề mặt
-                    d_norm = min(d_cur_surface / self.d_safe, 1.0)
+                        nx, ny, nz = 0.0, 0.0, 0.0 # Trường hợp hiếm gặp: tâm trùng nhau
+                    # Chuẩn hóa khoảng cách về [-1, 1]
+                    # d_norm = 1.0 khi d >= d_safe; d_norm = -1.0 khi d = 0
+                    d_norm = 2.0 * min(d_cur_surface / self.d_safe, 1.0) - 1.0
                 features.extend([nx, ny, nz, d_norm])
 
         d_min_global = min(all_dists) if all_dists else self.observe_range
@@ -356,7 +354,7 @@ class Robot5SacEnv(gym.Env):
  
         cap_dists = self.robot5.calculate_capsule_pair_distances(self.capsule_pair_indices)
         # normalize by L_max to keep in similar scale
-        cap_dists_norm = np.clip(cap_dists / self.L_max, -1.0, 1.0)
+        cap_dists_norm = np.clip(cap_dists / self.d_self_safe, -1.0, 1.0)
 
         obs = np.concatenate([q5_norm, e_pos_norm, obs_observer, u_base_norm, cap_dists_norm], axis=0)
         return obs.astype(np.float32), float(d_min), d_list, q5, cap_dists
@@ -376,7 +374,7 @@ class Robot5SacEnv(gym.Env):
         # Reset Objects
         self.sphere_robot6 = p.createMultiBody(baseMass=0, baseVisualShapeIndex=p.createVisualShape(p.GEOM_SPHERE, radius=0.03, rgbaColor=[1, 0, 0, 0.6]), basePosition=[0,0,0])
         self.sphere_robot5 = p.createMultiBody(baseMass=0, baseVisualShapeIndex=p.createVisualShape(p.GEOM_SPHERE, radius=0.03, rgbaColor=[0, 0, 1, 0.6]), basePosition=[0,0,0])
-        self.workspace = p.createMultiBody(baseMass=0, baseVisualShapeIndex=p.createVisualShape(p.GEOM_SPHERE, radius=self.workspace_data[3], rgbaColor=[0, 1, 0, 0.1]), basePosition=self.workspace_data[:3])
+        # self.workspace = p.createMultiBody(baseMass=0, baseVisualShapeIndex=p.createVisualShape(p.GEOM_SPHERE, radius=self.workspace_data[3], rgbaColor=[0, 1, 0, 0.1]), basePosition=self.workspace_data[:3])
 
         # Random Pose & Goals - retry until valid (no collision at init)
         valid_reset = False
@@ -581,9 +579,8 @@ if __name__ == "__main__":
         while True: 
             i = i+1
             a = env.action_space.sample()
-            obs, r, done, trunc, info = env.step(a)
-            if done or trunc:
-                print(done, trunc, r)
+            obs, r, terminated, truncated, info = env.step(a)
+            if terminated or truncated:
+                print(f"Terminated: {terminated}, Truncated: {truncated}, Reward: {r:.2f}")
                 obs, _ = env.reset()
-                break
     env.close()

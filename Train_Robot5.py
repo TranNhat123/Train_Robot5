@@ -104,7 +104,7 @@ def train_sac(args):
     # Increase alpha LR so temperature adapts faster to reach the (more negative) target entropy
     alpha_opt = optim.Adam([log_alpha], lr=1e-5) # TĂNG LR LÊN 1e-5 
     # Make target_entropy more negative to encourage higher policy entropy (more exploration)
-    target_entropy = -act_dim * 4 # e.g., -24 for 6-dim action space
+    target_entropy = -act_dim * 3 # e.g., -24 for 6-dim action space
 
     buffer = ReplayBuffer()
     batch_size, gamma, tau = 1024, 0.99, 0.005
@@ -149,7 +149,7 @@ def train_sac(args):
                 if args.reset_temp_on_resume:
                     print("  [INFO] --reset-temp-on-resume: Temperature has been reset to its initial value for re-exploration.")
                     # Reset lại log_alpha và optimizer của nó về giá trị ban đầu một cách tường minh
-                    log_alpha = torch.tensor([5.0], requires_grad=True, device=device)
+                    log_alpha = torch.tensor([2.0], requires_grad=True, device=device)
                     alpha_opt = optim.Adam([log_alpha], lr=1e-5)
                 else:
                     # Load temperature từ checkpoint nếu không reset
