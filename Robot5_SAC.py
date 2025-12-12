@@ -135,19 +135,13 @@ class Robot5SacEnv(gym.Env):
         # Reward weights
         # Reward weights (positive multipliers; component values may be <= 0)
         # Tune these to balance penalties: R1 (safety), R3 (distance), R4 (alpha penalty)
-        self.k1 = 20.0   # weight for safety penalty (R1) - TĂNG LÊN ĐỂ ƯU TIÊN AN TOÀN
-        self.k_self = 10.0 # weight for self-collision penalty (R_self)
-        self.k2 = 0.0   # unused (joint limit)
-        self.k3 = 0.1   # weight for distance penalty (R3 = -d_goal) - GIẢM NHẸ ĐỂ BỚT "THAM LAM"
-        self.k4 = 0.0   # unused
-        self.k_switch = 0.005 # weight for alpha penalty (R4)
+        self.k1 = 0.4  # weight for safety penalty (R1) - TĂNG LÊN ĐỂ ƯU TIÊN AN TOÀN
+        self.k_self = 0.4 # weight for self-collision penalty (R_self)
+        self.k3 = 0.2   # weight for distance penalty (R3 = -d_goal) - GIẢM NHẸ ĐỂ BỚT "THAM LAM"
+        self.k_switch = 1 - self.k1 - self.k3 - self.k_self # weight for alpha penalty (R4)
         # Extra heavy penalty applied on collision event
-        self.external_collision_penalty = -10000 # Phạt cho va chạm với robot khác
-        self.self_collision_penalty = -10000     # Phạt cho tự va chạm
-
-        # Reward shaping parameters
-        self.reward_exp_alpha = 5.0  # controls exponential growth rate for safety penalties
-        self.reward_max_val = np.exp(self.reward_exp_alpha) - 1.0
+        self.external_collision_penalty = -100 # Phạt cho va chạm với robot khác
+        self.self_collision_penalty = -100   # Phạt cho tự va chạm
 
         # ===== GYM SPACES =====
         # Action: 6 chiều (5 vận tốc RL + 1 alpha). Tất cả đều [-1, 1] do Tanh.
@@ -491,17 +485,17 @@ class Robot5SacEnv(gym.Env):
         # --- R1: External Safety penalty (robot vs robot) ---
         # d_list_external chứa khoảng cách bề mặt giữa các điểm observer của 2 robot
         r1_list = []
+        exp_alpha = 5.0  # controls exponential growth rate
+        max_val = np.exp(exp_alpha) - 1.0
         for d in d_list_external:
             if d >= self.d_safe:
-                r = 0.0  # safe, no penalty
-            elif d >= self.d_coll:
+                r = 0.1  # safe, no penalty
+            else: # d < d_safe
                 # linear penalty from 0 -> -1 when distance goes from d_safe -> d_coll
                 # r = -1.0 * (1.0 - (d - self.d_coll) / (self.d_safe - self.d_coll + 1e-6))
-                normalized_dist = (self.d_safe - d) / (self.d_safe - self.d_coll + 1e-6)
-                r = -1.0 * (np.exp(self.reward_exp_alpha * normalized_dist) - 1.0) / self.reward_max_val
-            else:
-                # heavy negative for collision-proximate (d < d_coll)
-                r = -2.0
+                normalized_dist = (self.d_safe - d) / (self.d_safe - self.d_coll + 1e-6) # Thêm epsilon để tránh chia cho 0
+                r = -1.0 * (np.exp(exp_alpha * normalized_dist) - 1.0) / max_val
+
             r1_list.append(r)
 
         R1 = float(np.min(r1_list))  # take worst point
@@ -516,8 +510,8 @@ class Robot5SacEnv(gym.Env):
                     r = 0.0 # An toàn, không phạt
                 elif d >= self.d_self_coll:
                     # Phạt theo hàm mũ, tương tự R1
-                    normalized_dist = (self.d_self_safe - d) / (self.d_self_safe - self.d_self_coll + 1e-6) # Thêm epsilon để tránh chia cho 0
-                    r = -1.0 * (np.exp(self.reward_exp_alpha * normalized_dist) - 1.0) / self.reward_max_val
+                    normalized_dist = (self.d_self_safe - d) / (self.d_self_safe - self.d_self_coll + 1e-6)
+                    r = -1.0 * (np.exp(exp_alpha * normalized_dist) - 1.0) / max_val
                 else:
                     # Phạt nặng khi ở vùng nguy hiểm (d < d_self_coll)
                     r = -2.0 # Giống hệt R1
