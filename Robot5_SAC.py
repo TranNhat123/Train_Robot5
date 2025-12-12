@@ -145,6 +145,10 @@ class Robot5SacEnv(gym.Env):
         self.external_collision_penalty = -10000 # Phạt cho va chạm với robot khác
         self.self_collision_penalty = -10000     # Phạt cho tự va chạm
 
+        # Reward shaping parameters
+        self.reward_exp_alpha = 5.0  # controls exponential growth rate for safety penalties
+        self.reward_max_val = np.exp(self.reward_exp_alpha) - 1.0
+
         # ===== GYM SPACES =====
         # Action: 6 chiều (5 vận tốc RL + 1 alpha). Tất cả đều [-1, 1] do Tanh.
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(6,), dtype=np.float32)
@@ -487,16 +491,14 @@ class Robot5SacEnv(gym.Env):
         # --- R1: External Safety penalty (robot vs robot) ---
         # d_list_external chứa khoảng cách bề mặt giữa các điểm observer của 2 robot
         r1_list = []
-        exp_alpha = 5.0  # controls exponential growth rate
-        max_val = np.exp(exp_alpha) - 1.0
         for d in d_list_external:
             if d >= self.d_safe:
                 r = 0.0  # safe, no penalty
             elif d >= self.d_coll:
                 # linear penalty from 0 -> -1 when distance goes from d_safe -> d_coll
                 # r = -1.0 * (1.0 - (d - self.d_coll) / (self.d_safe - self.d_coll + 1e-6))
-                normalized_dist = (self.d_safe - d) / (self.d_safe - self.d_coll + 1e-6) # Thêm epsilon để tránh chia cho 0
-                r = -1.0 * (np.exp(exp_alpha * normalized_dist) - 1.0) / max_val
+                normalized_dist = (self.d_safe - d) / (self.d_safe - self.d_coll + 1e-6)
+                r = -1.0 * (np.exp(self.reward_exp_alpha * normalized_dist) - 1.0) / self.reward_max_val
             else:
                 # heavy negative for collision-proximate (d < d_coll)
                 r = -2.0
@@ -514,8 +516,8 @@ class Robot5SacEnv(gym.Env):
                     r = 0.0 # An toàn, không phạt
                 elif d >= self.d_self_coll:
                     # Phạt theo hàm mũ, tương tự R1
-                    normalized_dist = (self.d_self_safe - d) / (self.d_self_safe - self.d_self_coll + 1e-6)
-                    r = -1.0 * (np.exp(exp_alpha * normalized_dist) - 1.0) / max_val
+                    normalized_dist = (self.d_self_safe - d) / (self.d_self_safe - self.d_self_coll + 1e-6) # Thêm epsilon để tránh chia cho 0
+                    r = -1.0 * (np.exp(self.reward_exp_alpha * normalized_dist) - 1.0) / self.reward_max_val
                 else:
                     # Phạt nặng khi ở vùng nguy hiểm (d < d_self_coll)
                     r = -2.0 # Giống hệt R1
