@@ -168,6 +168,7 @@ def train_sac(args):
                 "episode",
                 "global_step",
                 "episode_reward",
+                "avg_reward_per_step",
                 "episode_length",
                 "R1_avg",
                 "R_self_avg",
@@ -407,6 +408,9 @@ def train_sac(args):
         avg_R3 = float(np.mean(ep_R3_list)) if ep_R3_list else 0.0
         avg_R4 = float(np.mean(ep_R4_list)) if ep_R4_list else 0.0
 
+        # Tính phần thưởng trung bình mỗi bước để đánh giá hiệu suất tốt hơn
+        avg_reward_per_step = ep_reward / steps_in_ep if steps_in_ep > 0 else 0.0
+
         # Compute per-episode averages for accumulated training metrics
         if updates_count > 0:
             q1_loss_avg = sum_q1_loss / updates_count
@@ -423,8 +427,9 @@ def train_sac(args):
             q_new_mean_avg = q_target_mean_avg = 0.0
             gradnorm_critic_avg = gradnorm_policy_avg = replay_size_avg = 0.0
         
-        print(f"Ep {ep}: Reward={ep_reward :.2f}, R1={avg_R1:.2f}, R_self={avg_R_self:.2f}, R3={avg_R3:.2f}, R4={avg_R4:.2f}, Length={steps_in_ep}, External={ep_ext_collisions}, Self={ep_self_collisions}, Collisions={ep_collisions}")
+        print(f"Ep {ep}: AvgReward={avg_reward_per_step:.2f}, R1={avg_R1:.2f}, R_self={avg_R_self:.2f}, R3={avg_R3:.2f}, R4={avg_R4:.2f}, Length={steps_in_ep}, External={ep_ext_collisions}, Self={ep_self_collisions}, Collisions={ep_collisions}")
         writer.add_scalar("Episode/Reward", ep_reward, ep)
+        writer.add_scalar("Episode/Avg_Reward_per_Step", avg_reward_per_step, ep)
         writer.add_scalar("Episode/AvgAlpha", avg_alpha, ep)
         writer.add_scalar("Episode/Length", steps_in_ep, ep)
         writer.add_scalar("Episode/R1_Avg", avg_R1, ep)
@@ -452,6 +457,7 @@ def train_sac(args):
                 ep,
                 global_step,
                 ep_reward,
+                avg_reward_per_step,
                 steps_in_ep,
                 avg_R1,
                 avg_R_self,

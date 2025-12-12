@@ -140,8 +140,8 @@ class Robot5SacEnv(gym.Env):
         self.k3 = 0.2   # weight for distance penalty (R3 = -d_goal) - GIẢM NHẸ ĐỂ BỚT "THAM LAM"
         self.k_switch = 1 - self.k1 - self.k3 - self.k_self # weight for alpha penalty (R4)
         # Extra heavy penalty applied on collision event
-        self.external_collision_penalty = -100 # Phạt cho va chạm với robot khác
-        self.self_collision_penalty = -100   # Phạt cho tự va chạm
+        self.external_collision_penalty = -30 # Phạt cho va chạm với robot khác
+        self.self_collision_penalty = -30   # Phạt cho tự va chạm
 
         # ===== GYM SPACES =====
         # Action: 6 chiều (5 vận tốc RL + 1 alpha). Tất cả đều [-1, 1] do Tanh.
@@ -489,7 +489,7 @@ class Robot5SacEnv(gym.Env):
         max_val = np.exp(exp_alpha) - 1.0
         for d in d_list_external:
             if d >= self.d_safe:
-                r = 0.1  # safe, no penalty
+                r = 0  # safe, no penalty
             else: # d < d_safe
                 # linear penalty from 0 -> -1 when distance goes from d_safe -> d_coll
                 # r = -1.0 * (1.0 - (d - self.d_coll) / (self.d_safe - self.d_coll + 1e-6))
@@ -508,13 +508,11 @@ class Robot5SacEnv(gym.Env):
             for d in cap_dists:
                 if d >= self.d_self_safe:
                     r = 0.0 # An toàn, không phạt
-                elif d >= self.d_self_coll:
+                else: # d < d_self_safe
                     # Phạt theo hàm mũ, tương tự R1
                     normalized_dist = (self.d_self_safe - d) / (self.d_self_safe - self.d_self_coll + 1e-6)
                     r = -1.0 * (np.exp(exp_alpha * normalized_dist) - 1.0) / max_val
-                else:
-                    # Phạt nặng khi ở vùng nguy hiểm (d < d_self_coll)
-                    r = -2.0 # Giống hệt R1
+
                 r_self_list.append(r)
             R_self = float(np.min(r_self_list)) # Lấy giá trị phạt tệ nhất
             d_min_self = float(np.min(cap_dists))
@@ -536,7 +534,9 @@ class Robot5SacEnv(gym.Env):
         is_self_collision = (d_min_self < self.d_self_coll) # Coi vùng "đỏ" là va chạm
         # print("d_min_external:", d_min_external, "d_min_self:", d_min_self)
         is_success = (d_goal < self.goal_tolerance)
-        
+        if is_success:
+            reward += 1*self.k1  # Small success bonus (user can choose to terminate or not)
+            
         if is_external_collision:
             reward += self.external_collision_penalty
         if is_self_collision:
