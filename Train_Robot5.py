@@ -79,7 +79,8 @@ class ReplayBuffer:
     def __len__(self): return len(self.buffer)
 
 def train_sac(args):
-    env = Robot5SacEnv(use_gui=False)
+    env = Robot5SacEnv(use_gui=True, use_real_time=False,
+                       throttle_gui=args.throttle_gui, gui_draw_interval=args.gui_draw_interval)
     obs_dim = env.observation_space.shape[0] # 69
     act_dim = env.action_space.shape[0]      # 6
     print(f"Obs Dim: {obs_dim}, Act Dim: {act_dim}")
@@ -291,15 +292,12 @@ def train_sac(args):
 
                 # --- 3. ALPHA UPDATE ---
                 # (Giữ nguyên vì Alpha ít khi bị bùng nổ, nhưng nếu muốn chắc chắn cũng có thể clip)
-                if ep >= 200: # Chỉ bắt đầu cập nhật (giảm) temperature sau 200 episodes
-                    alpha_loss = -(log_alpha * (log_pi_new + target_entropy).detach()).mean()
-                    alpha_opt.zero_grad()
-                    alpha_loss.backward()
-                    alpha_opt.step()
-                else:
-                    # Khởi tạo alpha_loss = 0 khi ep < 200 để tránh lỗi UnboundLocalError
-                    alpha_loss = torch.tensor(0.0, device=device)
-
+                # Allow alpha to be learned from the beginning. The high initial value already encourages exploration.
+                # Delaying the update can make critic learning unstable.
+                alpha_loss = -(log_alpha * (log_pi_new + target_entropy).detach()).mean()
+                alpha_opt.zero_grad()
+                alpha_loss.backward()
+                alpha_opt.step()
                 # Soft update targets
                 for p, tp in zip(q1.parameters(), q1_target.parameters()): tp.data.mul_(1-tau).add_(tau*p.data)
                 for p, tp in zip(q2.parameters(), q2_target.parameters()): tp.data.mul_(1-tau).add_(tau*p.data)
@@ -366,41 +364,23 @@ def train_sac(args):
                 updates_count += 1
                 try:
                     sum_q1_loss += float(q1_loss.item())
-                except Exception:
-                    pass
-                try:
                     sum_q2_loss += float(q2_loss.item())
-                except Exception:
-                    pass
-                try:
                     sum_policy_loss += float(policy_loss.item())
-                except Exception:
-                    pass
-                try:
                     sum_alpha_loss += float(alpha_loss.item())
-                except Exception:
-                    pass
-                try:
                     sum_q_new_mean += float(q_new.mean().item())
-                except Exception:
-                    pass
-                try:
                     # q_next is computed earlier as the target Q (min of targets)
                     sum_q_target_mean += float(q_next.mean().item())
-                except Exception:
-                    pass
-                try:
                     sum_gradnorm_critic += float(q_grad_norm)
-                except Exception:
-                    pass
-                try:
                     sum_gradnorm_policy += float(policy_grad_norm)
-                except Exception:
-                    pass
-                try:
                     sum_replay_size += float(len(buffer))
-                except Exception:
-                    pass
+                except (AttributeError, ValueError) as e:
+                    # Log specific errors instead of catching all exceptions silently.
+                    # This helps in debugging if a tensor becomes None or has an incorrect type.
+                    print(f"Warning: Could not log a metric at step {global_step}. Error: {e}")
+                    # You might want to add default values here if a metric fails
+                    # e.g., sum_q1_loss += 0.0
+                    # For now, we just print the warning and continue.
+
 
         avg_alpha = ep_alpha_val / steps_in_ep
         avg_R1 = float(np.mean(ep_R1_list)) if ep_R1_list else 0.0
@@ -503,5 +483,9 @@ if __name__ == "__main__":
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--resume-ckpt", type=str, default="")
     parser.add_argument("--reset-temp-on-resume", action="store_true", help="If resuming, reset temperature to initial value instead of loading from checkpoint.")
+    parser.add_argument("--use-gui", action="store_true", help="Run with PyBullet GUI enabled.")
+    parser.add_argument("--use-real-time", action="store_true", help="Enable PyBullet real-time simulation mode (setRealTimeSimulation). If not set, simulation runs as fast as possible.")
+    parser.add_argument("--throttle-gui", action="store_true", help="When using GUI, throttle wall-clock speed slightly to reduce CPU usage.")
+    parser.add_argument("--gui-draw-interval", type=int, default=20, help="Draw debug GUI every N control steps (larger = less drawing, faster GUI).")
     args = parser.parse_args()
     train_sac(args)

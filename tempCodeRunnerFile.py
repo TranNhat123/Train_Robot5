@@ -1,1 +1,0 @@
-    obs_dim = env.observation_space.shape[0] # 69

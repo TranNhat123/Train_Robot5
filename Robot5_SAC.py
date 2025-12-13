@@ -59,10 +59,16 @@ class Robot5SacEnv(gym.Env):
         - k3 = 0.1: mục tiêu mất mát (giảm nhẹ để tránh quá "tham lam")
         - k_switch = 0.005: phạt sử dụng quá nhiều RL
     """
-    def __init__(self, use_gui: bool = False, use_real_time: bool = False):
+    def __init__(self, use_gui: bool = False, use_real_time: bool = False, throttle_gui: bool = False, gui_draw_interval: int = 4):
         super().__init__()
         self.use_gui = use_gui
         self.use_real_time = use_real_time
+        # When running with GUI but not real-time, drawing many debug primitives every
+        # simulation step can be the primary bottleneck. `gui_draw_interval` controls
+        # how often (in control steps) we redraw debug lines/observer vectors.
+        # Set to 1 to draw every step (slower), larger values skip intermediate steps.
+        self.throttle_gui = bool(throttle_gui)
+        self.gui_draw_interval = max(1, int(gui_draw_interval))
         if use_gui:
             p.connect(p.GUI)
         else:
@@ -126,7 +132,7 @@ class Robot5SacEnv(gym.Env):
         self.pos_norm = self.workspace_data[3] * 2.0 # Chuẩn hóa bằng đường kính không gian làm việc
         self.observe_range = 0.18 # Phạm vi quan sát của observer, nên bằng với d_safe 
         self.d_safe = self.observe_range
-        self.d_coll = 0.02
+        self.d_coll = 0.0001# Ngưỡng va chạm
         self.goal_tolerance = 0.05
         # Ngưỡng cho tự va chạm (self-collision)
         self.d_self_safe = 0.05
@@ -185,6 +191,14 @@ class Robot5SacEnv(gym.Env):
 
     def draw_lines(self):
         """Vẽ các đường debug cho cả va chạm ngoài và tự va chạm."""
+        # If GUI is disabled, skip all debug visualization work (fast path)
+        if not getattr(self, 'use_gui', False):
+            return
+
+        # Skip expensive debug drawing on intermediate steps when gui_draw_interval > 1
+        if getattr(self, 'gui_draw_interval', 1) > 1 and hasattr(self, 'step_count') and (self.step_count % self.gui_draw_interval) != 0:
+            return
+
         q6_states = p.getJointStates(self.robot6.robot_id, list(range(6)))
         q6 = np.array([s[0] for s in q6_states], dtype=np.float32)
         q5, _ = self._get_joint_state_robot5()
@@ -206,48 +220,50 @@ class Robot5SacEnv(gym.Env):
             # Màu xanh lá: an toàn, Vàng: cảnh báo, Đỏ: nguy hiểm
             color = [1, 0, 0] if d_min < self.d_coll else ([1, 1, 0] if d_min < self.d_safe else [0, 1, 0])
             width = 5
-            p.addUserDebugLine(p5.tolist(), closest_pt6.tolist(), lineColorRGB=color, lineWidth=width, lifeTime=0.02)
+            life = float(getattr(self, 'gui_draw_interval', 1)) * float(getattr(self, 'dt', 0.05))
+            p.addUserDebugLine(p5.tolist(), closest_pt6.tolist(), lineColorRGB=color, lineWidth=width, lifeTime=life)
 
-        # --- Draw observer feature vectors (normal + normalized distance) for debugging ---
-        if getattr(self, "debug_observer", False):
-            try:
-                feat, d_min_obs, d_list = self._get_observer_features()
-                if feat.size > 0:
-                    # features are appended as [nx, ny, nz, d_norm] per observed neighbor
-                    k = getattr(self, "observer_k", 1)
-                    # reshape safely
-                    n_items = int(feat.size // 4)
-                    feat_reshaped = feat.reshape((n_items, 4))
-                    idx = 0
-                    # For visual clarity, scale vector length by this factor (closer -> longer)
-                    scale_base = 0.12
-                    for idx_p5, p5 in enumerate(pts5_all):
-                        for j in range(k):
-                            if idx >= n_items:
-                                break
-                            nx, ny, nz, d_norm = feat_reshaped[idx]
-                            idx += 1
-                            # draw from surface point slightly offset to avoid z-fighting
-                            start = np.array(p5) + 0.002 * np.array([0.0, 0.0, 1.0])
-                            # length: closer objects get a longer vector for visibility
-                            length = scale_base * (1.0 - d_norm + 0.05)
-                            end = start + np.array([nx, ny, nz]) * length
-                            # color mapping: green (safe) -> yellow -> red (danger)
-                            if d_norm >= 0.99:
-                                c = [0.0, 1.0, 0.0]
-                            elif d_norm >= 0.6:
-                                c = [1.0, 1.0, 0.0]
-                            else:
-                                c = [1.0, 0.0, 0.0]
-                            p.addUserDebugLine(start.tolist(), end.tolist(), lineColorRGB=c, lineWidth=3, lifeTime=0.02)
-                            # small marker at the observed point
-                            # p.addUserDebugText(f"{d_norm:.2f}", start.tolist(), textColorRGB=c, textSize=10.0, lifeTime=0.02)
-                    # occasional console print to inspect full feature vector
-                    if getattr(self, "debug_print_observer", False) and (hasattr(self, 'step_count') and self.step_count % 200 == 0):
-                        print("Observer features:", feat)
-            except Exception as e:
-                # don't crash drawing on debug errors
-                print(f"Observer debug draw error: {e}")
+        # # --- Draw observer feature vectors (normal + normalized distance) for debugging ---
+        # if getattr(self, "debug_observer", False):
+        #     try:
+        #         feat, d_min_obs, d_list = self._get_observer_features()
+        #         if feat.size > 0:
+        #             # features are appended as [nx, ny, nz, d_norm] per observed neighbor
+        #             k = getattr(self, "observer_k", 1)
+        #             # reshape safely
+        #             n_items = int(feat.size // 4)
+        #             feat_reshaped = feat.reshape((n_items, 4))
+        #             idx = 0
+        #             # For visual clarity, scale vector length by this factor (closer -> longer)
+        #             scale_base = 0.12
+        #             for idx_p5, p5 in enumerate(pts5_all):
+        #                 for j in range(k):
+        #                     if idx >= n_items:
+        #                         break
+        #                     nx, ny, nz, d_norm = feat_reshaped[idx]
+        #                     idx += 1
+        #                     # draw from surface point slightly offset to avoid z-fighting
+        #                     start = np.array(p5) + 0.002 * np.array([0.0, 0.0, 1.0])
+        #                     # length: closer objects get a longer vector for visibility
+        #                     length = scale_base * (1.0 - d_norm + 0.05)
+        #                     end = start + np.array([nx, ny, nz]) * length
+        #                     # color mapping: green (safe) -> yellow -> red (danger)
+        #                     if d_norm >= 0.99:
+        #                         c = [0.0, 1.0, 0.0]
+        #                     elif d_norm >= 0.6:
+        #                         c = [1.0, 1.0, 0.0]
+        #                     else:
+        #                         c = [1.0, 0.0, 0.0]
+        #                     life = float(getattr(self, 'gui_draw_interval', 1)) * float(getattr(self, 'dt', 0.01))
+        #                     p.addUserDebugLine(start.tolist(), end.tolist(), lineColorRGB=c, lineWidth=3, lifeTime=life)
+        #                     # small marker at the observed point
+        #                     # p.addUserDebugText(f"{d_norm:.2f}", start.tolist(), textColorRGB=c, textSize=10.0, lifeTime=0.02)
+        #             # occasional console print to inspect full feature vector
+        #             if getattr(self, "debug_print_observer", False) and (hasattr(self, 'step_count') and self.step_count % 200 == 0):
+        #                 print("Observer features:", feat)
+        #     except Exception as e:
+        #         # don't crash drawing on debug errors
+        #         print(f"Observer debug draw error: {e}")
 
         # --- Draw capsule self-collision lines for debugging ---
         if getattr(self, "debug_capsule_lines", True):
@@ -265,7 +281,8 @@ class Robot5SacEnv(gym.Env):
                     else: # an toàn
                         color = [0, 1, 0]  # green
 
-                    p.addUserDebugLine(p1.tolist(), p2.tolist(), lineColorRGB=color, lineWidth=10, lifeTime=0.02)
+                    life = float(getattr(self, 'gui_draw_interval', 1)) * float(getattr(self, 'dt', 0.01))
+                    p.addUserDebugLine(p1.tolist(), p2.tolist(), lineColorRGB=color, lineWidth=10, lifeTime=life)
             except Exception as e:
                 print("Capsule debug draw error:", e)
 
@@ -319,6 +336,7 @@ class Robot5SacEnv(gym.Env):
                 features.extend([nx, ny, nz, d_norm])
 
         d_min_global = min(all_dists) if all_dists else self.observe_range
+        # print(d_min_global)
         return np.array(features, dtype=np.float32), float(d_min_global), d_list
 
     def _get_obs(self):
@@ -351,8 +369,8 @@ class Robot5SacEnv(gym.Env):
         # 5a. Capsule pair distances (surface distances) as features
  
         cap_dists = self.robot5.calculate_capsule_pair_distances(self.capsule_pair_indices)
-        # normalize by L_max to keep in similar scale
-        cap_dists_norm = np.clip(cap_dists / self.d_self_safe, -1.0, 1.0)
+        # normalize by d_self_max to provide a smoother gradient when far away
+        cap_dists_norm = np.clip(cap_dists / self.d_self_max, -1.0, 1.0)
 
         obs = np.concatenate([q5_norm, e_pos_norm, obs_observer, u_base_norm, cap_dists_norm], axis=0)
         return obs.astype(np.float32), float(d_min), d_list, q5, cap_dists
@@ -467,11 +485,17 @@ class Robot5SacEnv(gym.Env):
         self.robot5.update_link_markers() # Bỏ comment nếu muốn hiện marker robot 5
         # self.robot5.update_capsule_markers()
         self.draw_lines()
-
-        for _ in range(self.n_substeps):
-            p.stepSimulation()
-            if self.use_gui: time.sleep(self.dt)
-
+        if not self.use_real_time:
+            for _ in range(self.n_substeps):
+                p.stepSimulation()
+            # When running in non-real-time mode we do NOT throttle to wall-clock time.
+            # Previously the code slept inside the substeps when GUI was enabled, which
+            # forced the simulation to run at (or below) real-time. For faster-than-
+            # real-time simulations, avoid sleeping here. If GUI rendering causes high
+            # CPU load, enable `throttle_gui` to re-introduce a small sleep per control
+            # step.
+            if getattr(self, 'throttle_gui', False) and self.use_gui:
+                time.sleep(self.dt)
 
         p.resetBasePositionAndOrientation(self.sphere_robot5, [self.Px_robot5, self.Py_robot5, self.Pz_robot5], [0,0,0,1])
         p.resetBasePositionAndOrientation(self.sphere_robot6, [self.Px_robot6, self.Py_robot6, self.Pz_robot6], [0,0,0,1])
@@ -567,7 +591,7 @@ class Robot5SacEnv(gym.Env):
 #                         TEST NHANH ENV
 # ======================================================================
 if __name__ == "__main__":
-    env = Robot5SacEnv(use_gui=True)
+    env = Robot5SacEnv(use_gui=True, use_real_time=False, throttle_gui=False, gui_draw_interval=10)
     obs, _ = env.reset()
     print("Obs dim:", obs.shape)
     i = 0 
