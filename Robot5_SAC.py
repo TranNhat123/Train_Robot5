@@ -89,10 +89,12 @@ class Robot5SacEnv(gym.Env):
 
         self.plane_id = p.loadURDF("plane.urdf")
 
+        self.base6 = np.array([0.0, 0.0, 0.0])
+        self.base5 = np.array([0.0, -0.75, 0.0]) # Agent-controlled robot base
         # Khởi tạo Robot
         self.robot6 = Robot_6_Dof(
             urdf_path="./2_robot/URDF_file_2/urdf/6_Dof.urdf",
-            base_position=[0, 0, 0],
+            base_position= [self.base6[0], self.base6[1], self.base6[2]],
             base_orientation_euler=[-np.pi / 2, 0, 0],
             use_fixed_base=True
         )
@@ -100,7 +102,7 @@ class Robot5SacEnv(gym.Env):
 
         self.robot5 = Robot_5_Dof(
             urdf_path="./2_robot/Robot/urdf/5_Dof.urdf",
-            base_position=[0, -0.75, 0],
+            base_position=[self.base5[0], self.base5[1], self.base5[2]],
             base_orientation_euler=[-np.pi / 2, 0, 0],
             use_fixed_base=True
         )
@@ -119,9 +121,6 @@ class Robot5SacEnv(gym.Env):
         self.goal_robot5 = np.array([0.3, 0.0, 0.3])
         self.Px_robot6, self.Py_robot6, self.Pz_robot6 = 0,0,0
         self.Px_robot5, self.Py_robot5, self.Pz_robot5 = 0,0,0
-
-        self.base6 = np.array([0.0, 0.0, 0.0])
-        self.base5 = np.array([0.0, -0.75, 0.0]) # Agent-controlled robot base
 
         self.max_steps = 5000 # 50s 
         self.step_count = 0
@@ -384,8 +383,8 @@ class Robot5SacEnv(gym.Env):
         self.step_count = 0
 
         # Load Robots
-        self.robot6 = Robot_6_Dof(urdf_path="./2_robot/URDF_file_2/urdf/6_Dof.urdf", base_position=[0, 0, 0], base_orientation_euler=[-np.pi/2, 0, 0], use_fixed_base=True)
-        self.robot5 = Robot_5_Dof(urdf_path="./2_robot/Robot/urdf/5_Dof.urdf", base_position=[0, -0.75, 0], base_orientation_euler=[-np.pi/2, 0, 0], use_fixed_base=True)
+        self.robot6 = Robot_6_Dof(urdf_path="./2_robot/URDF_file_2/urdf/6_Dof.urdf", base_position=[self.base6[0], self.base6[1], self.base6[2]], base_orientation_euler=[-np.pi/2, 0, 0], use_fixed_base=True)
+        self.robot5 = Robot_5_Dof(urdf_path="./2_robot/Robot/urdf/5_Dof.urdf", base_position=[self.base5[0], self.base5[1], self.base5[2]], base_orientation_euler=[-np.pi/2, 0, 0], use_fixed_base=True)
 
         # Reset Objects
         self.sphere_robot6 = p.createMultiBody(baseMass=0, baseVisualShapeIndex=p.createVisualShape(p.GEOM_SPHERE, radius=0.03, rgbaColor=[1, 0, 0, 0.6]), basePosition=[0,0,0])

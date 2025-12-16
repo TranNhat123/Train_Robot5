@@ -1,137 +1,162 @@
+# evaluate_robot5.py
 import os
 import time
+import argparse
 import torch
-import glob
-import pybullet as p
 import numpy as np
-from Train_Robot5 import GaussianPolicy
+import cvxpy as cp
+
+from Train_Robot5 import GaussianPolicy, find_latest_checkpoint
 from Robot5_SAC import Robot5SacEnv
 
-# Cấu hình tần số
-CONTROL_FREQ = 100.0  # 100Hz
-FRAME_TIME = 1.0 / CONTROL_FREQ
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-def get_default_device():
-    return torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+def solve_cbf_qp(u_nom, d_min_ext, d_coll_ext, jac_ext, d_min_self, d_coll_self, jac_self, gamma=5.0):
+    """
+    Giải bài toán Quadratic Program (QP) của CBF để tìm hành động an toàn.
 
-def load_checkpoint(ckpt_path, obs_dim, act_dim, device):
-    """Tự động tìm file .pth nếu không chỉ định đường dẫn"""
-    # Nếu không có đường dẫn, tự động tìm checkpoint mới nhất
-    if ckpt_path is None or not os.path.isfile(ckpt_path):
-        candidates = glob.glob("checkpoints/*/latest.pth")
-        if candidates:
-            ckpt_path = max(candidates, key=os.path.getmtime)
-            print(f"-> Không tìm thấy checkpoint chỉ định, sử dụng mới nhất: {ckpt_path}")
-        else:
-            raise FileNotFoundError("Không tìm thấy checkpoint nào trong thư mục checkpoints/")
+    Args:
+        u_nom (np.array): Hành động danh nghĩa (nominal action) từ policy RL.
+        d_min_ext (float): Khoảng cách tối thiểu tới vật cản bên ngoài.
+        d_coll_ext (float): Ngưỡng va chạm với vật cản bên ngoài.
+        jac_ext (np.array): Jacobian của d_min_ext theo các góc khớp.
+        d_min_self (float): Khoảng cách tự va chạm tối thiểu.
+        d_coll_self (float): Ngưỡng tự va chạm.
+        jac_self (np.array): Jacobian của d_min_self theo các góc khớp.
+        gamma (float): Hệ số của CBF.
+
+    Returns:
+        np.array: Hành động an toàn (safe action) sau khi điều chỉnh.
+    """
+    act_dim = len(u_nom)
+    u = cp.Variable(act_dim)
     
-    print(f"-> Đang tải model: {ckpt_path}")
+    # Mục tiêu: tìm u gần nhất với u_nom
+    objective = cp.Minimize(cp.sum_squares(u - u_nom))
     
-    policy = GaussianPolicy(obs_dim, act_dim).to(device)
-    # Thêm weights_only=False để cho phép load các biến Numpy
-    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+    constraints = []
     
-    # Xử lý các định dạng lưu dict khác nhau
-    if 'policy_state' in ckpt:
-        policy.load_state_dict(ckpt['policy_state'])
-    elif 'policy' in ckpt:
-        policy.load_state_dict(ckpt['policy'])
+    # Ràng buộc 1: An toàn với vật cản bên ngoài
+    # h_ext = d_min_ext - d_coll_ext
+    # Điều kiện CBF: jac_ext @ u >= -gamma * h_ext
+    if jac_ext is not None and d_min_ext < float('inf'):
+        h_ext = d_min_ext - d_coll_ext
+        # Chỉ áp dụng CBF khi ở gần vùng nguy hiểm để tránh can thiệp không cần thiết
+        if h_ext < 2.0 * d_coll_ext: # Vùng ảnh hưởng của CBF
+            constraints.append(jac_ext @ u >= -gamma * h_ext)
+            # print(f"[CBF-Ext] Active: h={h_ext:.3f}")
+
+    # Ràng buộc 2: An toàn tự va chạm
+    # h_self = d_min_self - d_coll_self
+    # Điều kiện CBF: jac_self @ u >= -gamma * h_self
+    if jac_self is not None and d_min_self < float('inf'):
+        h_self = d_min_self - d_coll_self
+        if h_self < 2.0 * d_coll_self: # Vùng ảnh hưởng của CBF
+            constraints.append(jac_self @ u >= -gamma * h_self)
+            # print(f"[CBF-Self] Active: h={h_self:.3f}")
+
+    # Ràng buộc về giới hạn vận tốc (giữ nguyên như trong môi trường)
+    constraints.append(u >= -1.0)
+    constraints.append(u <= 1.0)
+
+    # Nếu không có ràng buộc CBF nào được kích hoạt, trả về hành động ban đầu
+    if len(constraints) <= 2: # Chỉ có ràng buộc vận tốc
+        return np.clip(u_nom, -1.0, 1.0)
+
+    # Giải bài toán QP
+    problem = cp.Problem(objective, constraints)
+    try:
+        # Sử dụng solver OSQP, phù hợp cho các bài toán QP trong robotics
+        problem.solve(solver=cp.OSQP, warm_start=True, verbose=False)
+    except cp.error.SolverError:
+        print("[Warning] CBF-QP solver failed. Using clipped nominal action.")
+        return np.clip(u_nom, -1.0, 1.0)
+
+    if u.value is not None:
+        return u.value
     else:
-        # Trường hợp lưu trực tiếp state_dict
-        policy.load_state_dict(ckpt)
-        
-    policy.eval()
-    return policy
+        # Nếu không tìm được lời giải, trả về hành động ban đầu đã được clip
+        # Điều này có thể xảy ra nếu các ràng buộc mâu thuẫn
+        print("[Warning] CBF-QP infeasible. Using clipped nominal action.")
+        return np.clip(u_nom, -1.0, 1.0)
 
-def run_evaluation(num_episodes=10, ckpt_path=None, record_path=None, max_runtime_seconds=None):
-    # 1. Khởi tạo môi trường với GUI
-    env = Robot5SacEnv(use_gui=True)
-
+def evaluate_with_cbf(args):
+    # --- 1. Khởi tạo môi trường ---
+    # Bật GUI để quan sát, không dùng real-time để chạy nhanh hơn
+    env = Robot5SacEnv(use_gui=True, use_real_time=True, gui_draw_interval=10)
     obs_dim = env.observation_space.shape[0]
     act_dim = env.action_space.shape[0]
-    device = get_default_device()
 
-    # 2. Tải Policy
-    policy = load_checkpoint(ckpt_path, obs_dim, act_dim, device)
-
-    # --- Bắt đầu ghi video và xử lý an toàn ---
-    log_id = -1
-    if record_path:
-        os.makedirs(os.path.dirname(record_path), exist_ok=True)
-        log_id = p.startStateLogging(p.STATE_LOGGING_VIDEO_MP4, record_path)
-        print(f"-> Đang ghi video vào: {record_path}")
-
-    try:
-        print(f"\nBắt đầu chạy thử nghiệm với tần số {CONTROL_FREQ}Hz...")
-        print("Nhấn Ctrl+C để dừng và lưu video bất cứ lúc nào.")
-        
-        start_time = time.time()
-
-        for ep in range(num_episodes):
-            obs, _ = env.reset()
-            done = False
-            ep_reward = 0.0
-            step_count = 0
-
-            while not done:
-                # Kiểm tra thời gian chạy tối đa
-                if max_runtime_seconds and (time.time() - start_time > max_runtime_seconds):
-                    print(f"\nĐã đạt thời gian chạy tối đa ({max_runtime_seconds}s). Dừng lại...")
-                    # Đặt done=True để thoát cả 2 vòng lặp
-                    done = True
-                    # Gán ep = num_episodes để thoát vòng lặp for bên ngoài
-                    ep = num_episodes 
-                    break
-
-                iter_start = time.time()
-
-                # Chuyển obs sang tensor
-                obs_tensor = torch.FloatTensor(obs).unsqueeze(0).to(device)
-
-                # Lấy hành động từ mạng (dùng mean để hành động mượt mà nhất khi test)
-                with torch.no_grad():
-                    mu, _ = policy.forward(obs_tensor)
-                    action = torch.tanh(mu).cpu().numpy()[0]
-
-                # Thực thi hành động
-                obs, reward, terminated, truncated, info = env.step(action)
-                done = terminated or truncated
-
-                ep_reward += reward
-                step_count += 1
-
-                # --- Logic giữ tần số 100Hz ---
-                iter_end = time.time()
-                elapsed = iter_end - iter_start
-                sleep_time = FRAME_TIME - elapsed
-                if sleep_time > 0:
-                    time.sleep(sleep_time)
-                # ------------------------------
-
-            if ep < num_episodes: # Chỉ in nếu không bị break bởi max_runtime
-                print(f"Episode {ep+1}: Reward = {ep_reward:.2f} | Steps = {step_count}")
-
-    except KeyboardInterrupt:
-        print("\n[INFO] Đã nhận tín hiệu Ctrl+C. Dừng và lưu video...")
-    finally:
-        # Khối này LUÔN LUÔN được chạy, dù chương trình kết thúc bình thường hay bị ngắt
-        if log_id != -1:
-            p.stopStateLogging(log_id)
-            print(f"[INFO] Video đã được lưu thành công.")
-        env.close()
-        print("[INFO] Hoàn tất.")
-
-if __name__ == '__main__':
-    # Bạn có thể đổi đường dẫn file .pth trực tiếp ở đây hoặc để None để tự tìm
-    MY_CHECKPOINT = None 
-    # Ví dụ: MY_CHECKPOINT = "checkpoints/run_1/best.pth"
+    # --- 2. Tải policy đã huấn luyện ---
+    policy = GaussianPolicy(obs_dim, act_dim).to(device)
     
-    # --- CẤU HÌNH GHI VIDEO ---
-    # Đặt đường dẫn để lưu video. Để None nếu không muốn ghi.
-    RECORD_VIDEO_PATH = "videos/evaluation_full_run.mp4"
+    ckpt_path = "latest.pth"
+    if not ckpt_path or not os.path.isfile(ckpt_path):
+        raise FileNotFoundError(f"Checkpoint not found at '{ckpt_path}'. Please specify a valid path with --ckpt.")
+    
+    print(f"Loading checkpoint: {ckpt_path}")
+    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+    policy.load_state_dict(ckpt['policy'])
+    policy.eval() # Chuyển sang chế độ đánh giá
 
-    # Đặt thời gian chạy tối đa (giây). Để None để chạy vô hạn (hoặc cho đến khi hết episodes).
-    # Ví dụ: 60 giây để "lưu theo phút"
-    MAX_RUNTIME_SECONDS = 60 
+    # --- 3. Vòng lặp đánh giá ---
+    num_episodes = args.num_episodes
+    for ep in range(num_episodes):
+        s, info = env.reset()
+        done, truncated = False, False
+        ep_reward = 0
+        steps = 0
+        
+        print(f"\n--- Episode {ep+1}/{num_episodes} ---")
 
-    run_evaluation(num_episodes=1000, ckpt_path=MY_CHECKPOINT, record_path=RECORD_VIDEO_PATH, max_runtime_seconds=MAX_RUNTIME_SECONDS)
+        while not (done or truncated):
+            # --- Lấy hành động từ policy (u_nom) ---
+            with torch.no_grad():
+                s_t = torch.FloatTensor(s).unsqueeze(0).to(device)
+                # Sử dụng mu (mean) của distribition làm hành động, không cần sample ngẫu nhiên
+                mu, _ = policy.forward(s_t)
+                u_nom_t = torch.tanh(mu) # Áp dụng tanh như lúc training
+                u_nom = u_nom_t.cpu().numpy().flatten()
+
+            # --- Áp dụng CBF để đảm bảo an toàn ---
+            if args.use_cbf:
+                # Lấy thông tin cần thiết từ môi trường
+                d_min_ext = info.get('d_min_external', float('inf'))
+                jac_ext = info.get('jacobian_external')
+                d_min_self = info.get('d_min_self', float('inf'))
+                jac_self = info.get('jacobian_self')
+                
+                d_coll_ext = env.d_coll + 0.005 # Thêm một khoảng an toàn nhỏ cho va chạm với vật cản bên ngoài
+                d_self_coll = env.d_self_coll + 0.005 # Thêm một khoảng an toàn nhỏ cho tự va chạm
+
+                # Giải QP để tìm hành động an toàn
+                u_safe = solve_cbf_qp(u_nom, d_min_ext, d_coll_ext, jac_ext, d_min_self, d_self_coll, jac_self, gamma=args.cbf_gamma)
+                action_to_take = u_safe
+            else:
+                action_to_take = u_nom
+
+            # --- Thực thi hành động trong môi trường ---
+            s, r, done, truncated, info = env.step(action_to_take)
+            ep_reward += r
+            steps += 1
+
+            # In thông tin khoảng cách để theo dõi
+            d_ext = info.get('d_min_external', float('inf'))
+            d_self = info.get('d_min_self', float('inf'))
+            print(f"\rStep {steps}: d_ext={d_ext:.3f} (coll={env.d_coll}), d_self={d_self:.3f} (coll={env.d_self_coll})", end="")
+
+            time.sleep(0.01) # Chậm lại để dễ quan sát
+
+        print(f"\nEpisode finished. Total steps: {steps}, Total reward: {ep_reward:.2f}")
+
+    env.close()
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Evaluate a trained SAC agent for Robot5 with optional CBF.")
+    parser.add_argument("--ckpt", type=str, default="", help="Path to the checkpoint file (.pth) to load. If empty, loads the latest one.")
+    parser.add_argument("--num-episodes", type=int, default=10, help="Number of episodes to run for evaluation.")
+    parser.add_argument("--use-cbf", action="store_true", help="Enable Control Barrier Function for safety.")
+    parser.add_argument("--cbf-gamma", type=float, default=5.0, help="Gamma parameter for the CBF controller.")
+    
+    args = parser.parse_args()
+    evaluate_with_cbf(args)
