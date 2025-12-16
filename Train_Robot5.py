@@ -113,7 +113,7 @@ def train_sac(args):
     # and using in TD-targets to reduce magnitude of Q-targets.
     # Updated default after switching to penalty-style rewards.
     reward_scale = float(os.environ.get("REWARD_SCALE", "20.0"))
-    num_episodes = 10000
+    total_steps = 10_000_000 # Total steps for the entire training run
     start_steps = 50000  # Increased to 50k steps of random exploration before training
     
     checkpoint_dir = "checkpoints"
@@ -191,12 +191,12 @@ def train_sac(args):
                 "updates_count",
             ])
     
-    for ep in range(start_episode, num_episodes):
-        s, _ = env.reset()
+    # --- MODIFIED: Run for a total number of steps in one continuous session ---
+    s, _ = env.reset() # Reset environment only once at the beginning
+    for ep in range(start_episode, 10000): # Outer loop for logging and saving checkpoints
         ep_reward = 0
         ep_alpha_val = 0
         steps_in_ep = 0
-        done, truncated = False, False
         ep_R1_list = []
         ep_R_self_list = []
         ep_R3_list = []
@@ -216,7 +216,9 @@ def train_sac(args):
         sum_gradnorm_policy = 0.0
         sum_replay_size = 0.0
 
-        while not (done or truncated):
+        # Inner loop runs for a fixed number of steps to define a logging "episode"
+        # The environment state is NOT reset between these episodes.
+        for _ in range(env.max_steps):
             global_step += 1
             steps_in_ep += 1
             
@@ -229,7 +231,20 @@ def train_sac(args):
                     a_t, _ = policy.sample(s_t)
                     a = a_t.cpu().numpy()[0]
 
-            s2, r, done, truncated, info = env.step(a)
+            s2, r, done, truncated, info = env.step(a) # `done` is True on collision
+
+            # --- MODIFIED: Print reward and distances at each step ---
+            d_ext = info.get('d_min_external', float('inf'))
+            d_self = info.get('d_min_self', float('inf'))
+            print(f"\rStep {global_step}: Reward={r:.2f}, d_ext={d_ext:.3f}, d_self={d_self:.3f}", end="")
+
+            # --- MODIFIED: Randomize goal when the current one is reached ---
+            if info.get('reached_goal', False):
+                print(f"\nGoal reached at step {global_step}! Setting new random goal.")
+                new_goal = np.array([np.random.uniform(-0.3, 0.3), np.random.uniform(-0.2, -0.4), np.random.uniform(0.25, 0.45)])
+                env.set_target_robot5(*new_goal)
+                env.goal_robot5 = new_goal
+
             # store a scaled reward to keep TD-targets small (helps avoid huge Q-loss)
             r_scaled = float(r) / reward_scale
             buffer.push(s, a, r_scaled, s2, float(done))
@@ -408,7 +423,7 @@ def train_sac(args):
             gradnorm_critic_avg = gradnorm_policy_avg = replay_size_avg = 0.0
         
         print(f"Ep {ep}: AvgReward={avg_reward_per_step:.2f}, R1={avg_R1:.2f}, R_self={avg_R_self:.2f}, R3={avg_R3:.2f}, R4={avg_R4:.2f}, Length={steps_in_ep}, External={ep_ext_collisions}, Self={ep_self_collisions}, Collisions={ep_collisions}")
-        writer.add_scalar("Episode/Reward", ep_reward, ep)
+        writer.add_scalar("Episode/Total_Reward", ep_reward, ep)
         writer.add_scalar("Episode/Avg_Reward_per_Step", avg_reward_per_step, ep)
         writer.add_scalar("Episode/AvgAlpha", avg_alpha, ep)
         writer.add_scalar("Episode/Length", steps_in_ep, ep)

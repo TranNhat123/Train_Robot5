@@ -129,7 +129,7 @@ class Robot5SacEnv(gym.Env):
         self.joint_vel_max = self.robot5.joint_vel_limit  # Lấy từ Robot5 class
         self.q_norm = np.pi
         self.pos_norm = self.workspace_data[3] * 2.0 # Chuẩn hóa bằng đường kính không gian làm việc
-        self.observe_range = 0.18 # Phạm vi quan sát của observer, nên bằng với d_safe 
+        self.observe_range = 0.05 # Phạm vi quan sát của observer, nên bằng với d_safe 
         self.d_safe = self.observe_range
         self.d_coll = 0.0001# Ngưỡng va chạm
         self.goal_tolerance = 0.05

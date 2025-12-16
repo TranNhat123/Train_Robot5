@@ -13,7 +13,7 @@ class Robot_5_Dof:
         )
         # Link tool để lấy pose (ở code cũ là linkIndex = 5)
         self.tool_link_index = 4
-        self.joint_vel_limit = np.pi / 20.0
+        self.joint_vel_limit = np.pi / 10.0
         self.base_position = base_position
         # Các biến dùng cho luật điều khiển
         self.flag_take_longest_distance = False
